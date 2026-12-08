@@ -1,0 +1,44 @@
+[project]
+name = "ic4extpy"
+version = "0.1.0"
+description = "IC Imaging Control 4 camera capture for CUDA-enabled Python applications"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "cupy-cuda13x>=14.2,<15",
+    "imagingcontrol4[numpy]",
+    "nvidia-cuda-nvrtc==13.2.*",
+    "nvidia-cuda-runtime==13.2.*",
+    "torch>=2.15.0",
+]
+
+[project.optional-dependencies]
+display = [
+    "imageio-ffmpeg>=0.8.2",
+    "opencv-python>=5.1.0.95",
+]
+yolo = [
+    "torchvision>=0.29.2",
+    "ultralytics>=8.4.230",
+]
+
+[tool.uv]
+environments = ["sys_platform == 'win32' and platform_machine == 'AMD64'"]
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv.sources]
+torchvision = { index = "pytorch" }
+torch = { index = "pytorch" }
+
+[build-system]
+requires = ['uv_build>=0.12.10,<0.13']
+build-backend = 'uv_build'
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+]

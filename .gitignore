@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+
+.coverage
+htmlcov/
+.pytest_cache/
+
+/out/
+/frame.pgm
+/frame.ppm
+/yolo11n.pt
