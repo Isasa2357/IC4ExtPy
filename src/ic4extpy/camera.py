@@ -182,12 +182,7 @@ class CameraCapture:
                 ):
                     if value is not None:
                         props.set_value(name, value)
-                props.try_set_value("TriggerSelector", "FrameStart")
-                props.set_value("TriggerMode", "On" if config.trigger == TriggerMode.SOFTWARE else "Off")
-                if config.trigger == TriggerMode.SOFTWARE:
-                    props.set_value("TriggerSource", "Software")
-                for name, value in config.properties.items():
-                    props.set_value(name, value)
+                self._configure_trigger(props)
                 kernel = "to_rgba" if config.output_format == OutputFormat.RGBA8 else None
                 self._uploader = CudaUploader(config.device, config.pool, kernel=kernel)
                 self.device = Device(device.model_name, device.serial, device.unique_name)
@@ -202,6 +197,35 @@ class CameraCapture:
 
     def __exit__(self, *_):
         self.close()
+
+    def _configure_trigger(self, props):
+        config = self.config
+        if config.trigger != TriggerMode.HARDWARE:
+            props.try_set_value("TriggerSelector", "FrameStart")
+            props.set_value("TriggerMode", "On" if config.trigger == TriggerMode.SOFTWARE else "Off")
+            if config.trigger == TriggerMode.SOFTWARE:
+                props.set_value("TriggerSource", "Software")
+            self._assign(props, config.properties.items())
+            return
+
+        # Configure any model-specific GPIO direction before selecting a trigger source.
+        self._assign(props, config.properties.items())
+        if config.trigger_selector is not None:
+            props.set_value("TriggerSelector", config.trigger_selector)
+        previous_mode = props.get_value_str("TriggerMode")
+        props.set_value("TriggerMode", "On")
+        try:
+            previous_source = props.get_value_str("TriggerSource")
+            props.set_value("TriggerSource", config.trigger_source)
+            if config.trigger_activation is not None:
+                try:
+                    props.set_value("TriggerActivation", config.trigger_activation)
+                except ic4.IC4Exception:
+                    props.try_set_value("TriggerSource", previous_source)
+                    raise
+        except ic4.IC4Exception:
+            props.try_set_value("TriggerMode", previous_mode)
+            raise
 
     def _setup_stream(self, *, start):
         config = self.config

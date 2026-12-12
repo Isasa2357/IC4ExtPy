@@ -37,6 +37,7 @@ class ReadMode(StrEnum):
 class TriggerMode(StrEnum):
     FREE_RUN = "free_run"
     SOFTWARE = "software"
+    HARDWARE = "hardware"
 
 
 class TimestampSource(StrEnum):
@@ -109,8 +110,19 @@ class CameraConfig:
     properties: Mapping[str, PropertyValue] = field(default_factory=dict)
     device: str = "cuda"
     pool: FramePoolConfig = field(default_factory=FramePoolConfig)
+    trigger_source: str = "Line1"
+    trigger_activation: str | None = "RisingEdge"
+    trigger_selector: str | None = "FrameStart"
 
     def __post_init__(self):
+        object.__setattr__(self, "trigger", TriggerMode(self.trigger))
+        if self.trigger == TriggerMode.HARDWARE:
+            if not self.trigger_source.strip() or self.trigger_source.strip().casefold() == "software":
+                raise ValueError("Hardware trigger_source must name an external input")
+            for name in ("trigger_activation", "trigger_selector"):
+                value = getattr(self, name)
+                if value is not None and not value.strip():
+                    raise ValueError(f"{name} must be nonempty or None")
         if self.pending_buffers < 1 or self.state_device_index < 0:
             raise ValueError("Invalid pending buffer count or JSON device index")
         if any(value is not None and value <= 0 for value in (self.width, self.height)):

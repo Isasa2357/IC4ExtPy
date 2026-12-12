@@ -43,7 +43,7 @@ with ic4.CameraCapture(ic4.DeviceSelector(index=0), config) as camera:
     print(frame.format, frame.timing, frame.chunk_metadata)
 ```
 
-設定 JSON には IC Capture 4 が保存した `devices[n].state` を渡します。セレクターを含む設定も適用でき、未対応プロパティをエラーにしたい場合は `state_strict=True` を使います。JSON 適用後に、明示した ROI・画像形式・FPS・トリガーなどの設定が反映されます。最後に `properties={...}` の値を適用します。取得中に ROI や PixelFormat を変えるとストリームを作り直すため、一時的にフレーム待ちが発生することがあります。
+設定 JSON には IC Capture 4 が保存した `devices[n].state` を渡します。セレクターを含む設定も適用でき、未対応プロパティをエラーにしたい場合は `state_strict=True` を使います。JSON 適用後に、明示した ROI・画像形式・FPS・トリガーなどの設定が反映されます。フリーランとソフトウェアトリガーでは、最後に `properties={...}` の値を適用します。取得中に ROI や PixelFormat を変えるとストリームを作り直すため、一時的にフレーム待ちが発生することがあります。
 
 ### フリーランとソフトウェアトリガー
 
@@ -61,7 +61,29 @@ with ic4.CameraCapture(ic4.DeviceSelector(index=0), config) as camera:
 
 `CameraConfig(deferred=True)` で開くと、ストリームの構築と撮影開始を分けられます。`start_acquisition()` と `stop_acquisition()` で制御します。複数台では `open_camera_group()` がカメラを順番に開き、取得ワーカーを起動してから各カメラの取得を開始します。
 
-サンプルの `--trigger-mode hardware` は、IC4 の `TriggerMode`・`TriggerSource`・`TriggerActivation` を用いる経路です。指定した入力ラインへ信号を入れるのは、取得準備完了の表示後です。入力ラインと信号の極性はカメラと配線に合わせます。この経路の動作確認には実際の外部信号源が必要です。
+### 外部トリガー（v1.1.0）
+
+`TriggerMode.HARDWARE` を指定すると、カメラは指定した入力の信号を待って撮影します。既定は `FrameStart`、`Line1`、`RisingEdge` です。機種に合わせてトリガー対象、入力、エッジを変更できます。 [IC4 のトリガープロパティ](https://www.theimagingsource.com/en-us/documentation/ic4c/group__propid.html)
+
+```python
+import ic4extpy as ic4
+
+config = ic4.CameraConfig(
+    trigger=ic4.TriggerMode.HARDWARE,
+    trigger_source="Line1",
+    trigger_activation="RisingEdge",
+    deferred=True,
+)
+with ic4.CameraCapture(ic4.DeviceSelector(index=0), config) as camera:
+    camera.start_acquisition()
+    print("取得準備完了。外部トリガーを入力してください。", flush=True)
+    frame = camera.read(ic4.ReadMode.NEXT_FRAME, timeout=5)
+    print(frame.timing.frame_number)
+```
+
+- `trigger_selector=None` や `trigger_activation=None` を指定すると、その項目はカメラの設定を使用します。
+- `open()` 時には設定 JSON と `properties` を適用してから、`CameraConfig` の外部トリガー設定を反映します。入出力を兼用するラインでは、必要に応じて `properties={"LineSelector": "Line2", "LineMode": "Input"}` を指定します。
+- 複数台で同じ外部信号を使う場合は、`open_camera_group()` が正常に返ってから信号を開始します。トリガーを待つ間に `read()` の期限に達すると `TimeoutError` になります。
 
 ## 同期フレームを複数の出力へ配信する
 

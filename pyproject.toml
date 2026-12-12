@@ -1,6 +1,6 @@
 [project]
 name = "ic4extpy"
-version = "0.1.0"
+version = "1.1.0"
 description = "IC Imaging Control 4 camera capture for CUDA-enabled Python applications"
 requires-python = ">=3.12,<3.13"
 dependencies = [

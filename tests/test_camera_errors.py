@@ -17,7 +17,10 @@ def sdk_error(message):
 
 class Properties:
     def __init__(self):
-        self.values = {"PixelFormat": "BayerRG8", "ChunkModeActive": False, "DeviceTemperature": 37.5}
+        self.values = {
+            "PixelFormat": "BayerRG8", "ChunkModeActive": False, "DeviceTemperature": 37.5,
+            "TriggerMode": "Off", "TriggerSource": "Any",
+        }
         self.rejected = set()
         self.assignments = []
         self.chunk_connections = []
@@ -489,3 +492,166 @@ def test_gen_tl_initialization_imports_path_from_machine_registry(monkeypatch):
     camera_module._init_ic4()
     assert library.initialized
     assert process_env["GENICAM_GENTL64_PATH"] == r"C:\GenTL"
+
+
+@pytest.mark.parametrize("deferred", [False, True])
+def test_external_trigger_arms_before_receiving_any_frame(camera_sdk, monkeypatch, deferred):
+    _, grabber, _ = camera_sdk
+    props = grabber.device_property_map
+    setup = grabber.stream_setup
+    settings = [
+        ("TriggerSelector", "FrameStart"),
+        ("TriggerMode", "On"),
+        ("TriggerSource", "Line1"),
+        ("TriggerActivation", "RisingEdge"),
+    ]
+
+    def verify_setup(sink, setup_option):
+        assert props.assignments == settings
+        assert setup_option == (
+            ic4.StreamSetupOption.DEFER_ACQUISITION_START if deferred else ic4.StreamSetupOption.ACQUISITION_START
+        )
+        setup(sink, setup_option)
+
+    monkeypatch.setattr(grabber, "stream_setup", verify_setup)
+    with ext.CameraCapture(config=ext.CameraConfig(trigger=ext.TriggerMode.HARDWARE, deferred=deferred)) as camera:
+        assert camera.is_acquiring == (not deferred)
+        if deferred:
+            camera.start_acquisition()
+        assert camera.is_acquiring
+        with pytest.raises(TimeoutError):
+            camera.read(timeout=0)
+        push_buffers(grabber, 7)  # A simulated external pulse produces a frame.
+        assert camera.read(timeout=0).timing.frame_number == 7
+        assert not props.commands
+
+
+def test_external_trigger_applies_gpio_properties_and_custom_values(camera_sdk, tmp_path):
+    _, grabber, _ = camera_sdk
+    props = grabber.device_property_map
+    profile = tmp_path / "camera.json"
+    profile.write_text('{"devices":[{"state":{"TriggerMode":"Off","TriggerSource":"Software"}}]}', encoding="utf-8")
+    config = ext.CameraConfig(
+        trigger="hardware", state_json=profile, trigger_source="Line2", trigger_selector="ExposureStart",
+        trigger_activation="FallingEdge", properties={"LineSelector": "Line2", "LineMode": "Input"},
+    )
+    with ext.CameraCapture(config=config):
+        assert props.assignments == [
+            ("TriggerMode", "Off"), ("TriggerSource", "Software"),
+            ("LineSelector", "Line2"), ("LineMode", "Input"),
+            ("TriggerSelector", "ExposureStart"), ("TriggerMode", "On"),
+            ("TriggerSource", "Line2"), ("TriggerActivation", "FallingEdge"),
+        ]
+
+
+def test_external_trigger_can_keep_fixed_camera_selector_and_activation(camera_sdk):
+    _, grabber, _ = camera_sdk
+    props = grabber.device_property_map
+    props.rejected.update(("TriggerSelector", "TriggerActivation"))
+    config = ext.CameraConfig(trigger=ext.TriggerMode.HARDWARE, trigger_selector=None, trigger_activation=None)
+    with ext.CameraCapture(config=config) as camera:
+        assert camera.is_acquiring
+        assert props.assignments == [("TriggerMode", "On"), ("TriggerSource", "Line1")]
+
+
+@pytest.mark.parametrize("property_name", ["TriggerSelector", "TriggerMode", "TriggerSource", "TriggerActivation"])
+def test_trigger_configuration_failure_rolls_back_before_stream_setup(camera_sdk, property_name):
+    _, grabber, _ = camera_sdk
+    props = grabber.device_property_map
+    props.rejected.add(property_name)
+    camera = ext.CameraCapture(config=ext.CameraConfig(trigger=ext.TriggerMode.HARDWARE))
+    with pytest.raises(ic4.IC4Exception, match=property_name):
+        camera.open()
+    assert grabber.closed
+    assert not camera.is_open and not grabber.is_streaming
+    assert not hasattr(grabber, "sink")
+    assert props.values["TriggerSource"] == "Any"
+    assert props.values["TriggerMode"] == "Off"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"trigger_source": ""},
+    {"trigger_source": "Software"},
+    {"trigger_selector": " "},
+    {"trigger_activation": ""},
+])
+def test_external_trigger_rejects_empty_and_software_input(overrides):
+    with pytest.raises(ValueError, match="trigger_"):
+        ext.CameraConfig(trigger=ext.TriggerMode.HARDWARE, **overrides)
+
+
+def test_two_camera_group_arms_both_before_external_pulse(camera_sdk, monkeypatch):
+    devices, first, _ = camera_sdk
+    grabbers = {devices[0].serial: first, devices[1].serial: Grabber()}
+    monkeypatch.setattr(camera_module.ic4, "Grabber", lambda device: grabbers[device.serial])
+    starts = []
+
+    def record_start(grabber):
+        assert all(item.is_streaming for item in grabbers.values())
+        starts.append(grabber)
+        Grabber.acquisition_start(grabber)
+
+    for grabber in grabbers.values():
+        monkeypatch.setattr(grabber, "acquisition_start", lambda grabber=grabber: record_start(grabber))
+
+    ingress, output = ext.FrameQueue(4), ext.FrameQueue(2)
+    requests = [
+        ext.CameraStartup(
+            i, ext.DeviceSelector(serial=device.serial),
+            ext.CameraConfig(trigger=ext.TriggerMode.HARDWARE, trigger_source=f"Line{i + 1}"),
+            ingress=ingress, open_order=i,
+        )
+        for i, device in enumerate(devices)
+    ]
+    with ext.FrameSyncThread(ingress, ext.SyncConfig((0, 1), ext.TimestampSource.DEVICE, group_timeout=1)) as sync:
+        sync.register_output(output, ext.OutputConfig((0, 1)))
+        with ext.open_camera_group(requests) as group:
+            assert starts == list(grabbers.values())
+            assert all(camera.is_acquiring for camera in group.cameras.values())
+            with pytest.raises(TimeoutError):
+                output.get(0)
+            for i, grabber in enumerate(grabbers.values()):
+                assert grabber.device_property_map.values["TriggerSource"] == f"Line{i + 1}"
+                assert not grabber.device_property_map.commands
+                push_buffers(grabber, 11)
+            frames = output.get(2)
+            assert [frames[i].timing.frame_number for i in (0, 1)] == [11, 11]
+
+
+def test_camera_sample_forwards_hardware_configuration_and_waits_without_software_trigger(monkeypatch):
+    from argparse import ArgumentParser
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from samples import common
+
+    parser = ArgumentParser()
+    common.add_camera_arguments(parser)
+    args = parser.parse_args(["--trigger-mode", "hardware", "--trigger-source", "Line2",
+                              "--trigger-selector", "ExposureStart", "--trigger-activation", "FallingEdge"])
+    config = common.camera_config(args)
+    assert config.trigger == ext.TriggerMode.HARDWARE
+    assert (config.trigger_source, config.trigger_selector, config.trigger_activation) == (
+        "Line2", "ExposureStart", "FallingEdge",
+    )
+    args.timeout_ms = 3000
+    calls = []
+    source = SimpleNamespace(read=lambda mode, timeout: calls.append((mode, timeout)))
+    common.read_frame(source, args)
+    assert calls == [(ext.ReadMode.LATEST_FRAME, 3)]
+
+
+@pytest.mark.parametrize(("mode", "settings"), [
+    (ext.TriggerMode.FREE_RUN, [("TriggerSelector", "FrameStart"), ("TriggerMode", "Off")]),
+    (ext.TriggerMode.SOFTWARE, [
+        ("TriggerSelector", "FrameStart"), ("TriggerMode", "On"), ("TriggerSource", "Software"),
+    ]),
+])
+def test_existing_trigger_modes_keep_their_settings(camera_sdk, mode, settings):
+    _, grabber, _ = camera_sdk
+    with ext.CameraCapture(config=ext.CameraConfig(trigger=mode)) as camera:
+        assert camera.is_acquiring
+        assert grabber.device_property_map.assignments == settings
+        if mode == ext.TriggerMode.SOFTWARE:
+            camera.software_trigger()
+            assert grabber.device_property_map.commands == ["TriggerSoftware"]

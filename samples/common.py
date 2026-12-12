@@ -49,7 +49,7 @@ def device_list(value):
     return tuple(devices)
 
 
-def add_camera_arguments(parser, *, multiple=False, external=True):
+def add_camera_arguments(parser, *, multiple=False):
     if multiple:
         parser.add_argument("--devices", type=device_list, default="0,1", help="カンマ区切りのカメラ指定")
         parser.add_argument("--camera-setup-delay-ms", type=nonnegative_int, default=0)
@@ -76,11 +76,10 @@ def add_camera_arguments(parser, *, multiple=False, external=True):
             parser.add_argument(f"--json-device-index{index}", type=nonnegative_int)
     parser.add_argument("--pool-max", type=positive_int, default=32)
     parser.add_argument("--pinned-upload", action="store_true")
-    parser.add_argument("--trigger-mode", choices=("none", "software", "hardware") if external else ("none", "software"),
-                        default="none")
-    if external:
-        parser.add_argument("--trigger-source", default="Line1")
-        parser.add_argument("--trigger-activation", default="RisingEdge")
+    parser.add_argument("--trigger-mode", choices=("none", "software", "hardware"), default="none")
+    parser.add_argument("--trigger-source", default="Line1")
+    parser.add_argument("--trigger-activation", default="RisingEdge")
+    parser.add_argument("--trigger-selector", default="FrameStart")
 
 
 def add_sync_arguments(parser, *, allow_frame_number=False):
@@ -95,16 +94,13 @@ def add_sync_arguments(parser, *, allow_frame_number=False):
 def camera_config(args, index=0):
     json_path = getattr(args, f"ic4_json{index}", None) or args.ic4_json
     json_index = getattr(args, f"json_device_index{index}", None)
-    properties = {}
-    if args.trigger_mode == "hardware":
-        properties.update(TriggerMode="On", TriggerSource=args.trigger_source,
-                          TriggerActivation=args.trigger_activation)
+    trigger = ic4.TriggerMode.FREE_RUN if args.trigger_mode == "none" else ic4.TriggerMode(args.trigger_mode)
     return ic4.CameraConfig(
         width=args.width, height=args.height, offset_x=args.offset_x, offset_y=args.offset_y,
         fps=args.fps, pixel_format=args.format, output_format=args.output, state_json=json_path,
         state_device_index=args.json_device_index if json_index is None else json_index,
-        trigger=ic4.TriggerMode.SOFTWARE if args.trigger_mode == "software" else ic4.TriggerMode.FREE_RUN,
-        properties=properties,
+        trigger=trigger, trigger_source=args.trigger_source, trigger_activation=args.trigger_activation,
+        trigger_selector=args.trigger_selector,
         pool=ic4.FramePoolConfig(max_frames=args.pool_max, pinned_upload=args.pinned_upload),
     )
 
@@ -126,6 +122,8 @@ def single_source(args):
     else:
         selector = ic4.DeviceSelector(serial=args.serial, unique_name=args.unique_name, index=args.device_index)
         with ic4.CameraCapture(selector, camera_config(args)) as source:
+            if args.trigger_mode == "hardware":
+                print("取得準備完了。外部トリガーを開始してください。", flush=True)
             yield source
 
 

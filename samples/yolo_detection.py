@@ -96,7 +96,7 @@ def annotate(cv2, image, detections):
 
 def main(argv=None):
     parser = ArgumentParser(description=__doc__)
-    add_camera_arguments(parser, external=False)
+    add_camera_arguments(parser)
     parser.add_argument("--model", default="yolo11n.pt", help="Ultralytics のモデル名、またはローカルの検出用重み")
     parser.add_argument("--imgsz", type=positive_int, default=640)
     parser.add_argument("--confidence", type=positive_float, default=0.25)

@@ -63,7 +63,7 @@ uv run --locked --extra display python -m samples.multi_camera_analysis_display 
 uv run --locked --extra display python -m samples.multi_camera_sync_display --trigger-mode software --max-timestamp-diff-ns 40000000
 ```
 
-外部信号を使う場合は、実機の入力ラインを指定します。取得準備完了の表示後に信号を入力してください。
+外部信号を使う場合は、実機の入力ラインを指定します。対象は既定の `FrameStart` で、`--trigger-selector` で変更できます。取得準備完了の表示後に信号を入力してください。
 
 ```powershell
 uv run --locked --extra display python -m samples.multi_camera_sync_display --trigger-mode hardware --trigger-source Line1 --trigger-activation RisingEdge
